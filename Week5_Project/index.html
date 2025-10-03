@@ -1,0 +1,133 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <title>Finland Municipalities Map</title>
+
+  <!-- Leaflet CSS -->
+  <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+
+  <!-- Custom CSS -->
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div id="map"></div>
+
+  <!-- Leaflet JS -->
+  <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>
+#map {
+  height: 97vh;
+}
+// Create the map
+const map = L.map('map', {
+  minZoom: -3
+});
+
+// Add OpenStreetMap background
+L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+  attribution: '&copy; <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a>'
+}).addTo(map);
+
+// Fetch migration data from StatFin API
+async function getMigrationData(muniCode) {
+  const query = {
+    "query": [
+      {
+        "code": "Alue",
+        "selection": { "filter": "item", "values": [muniCode] }
+      },
+      {
+        "code": "Vuosi",
+        "selection": { "filter": "item", "values": ["2022"] }
+      }
+    ],
+    "response": { "format": "json-stat2" }
+  };
+
+  const res = await fetch("https://pxdata.stat.fi/PxWeb/api/v1/fi/StatFin/muutl/statfin_muutl_pxt_11a2.px", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify(query)
+  });
+
+  if (!res.ok) {
+    console.error("Migration data fetch failed:", res.statusText);
+    return { positive: 0, negative: 0 };
+  }
+
+  const data = await res.json();
+  const values = data.value;
+
+  // every other value is positive, every other negative
+  return {
+    positive: values[0] ?? 0,
+    negative: values[1] ?? 0
+  };
+}
+
+// Cache migration data to avoid multiple API calls
+const migrationCache = {};
+
+// Style function based on migration
+function styleByMigration(feature) {
+  const code = feature.properties.kunta;
+  const mig = migrationCache[code];
+
+  let positive = mig ? mig.positive : 10;
+  let negative = mig ? mig.negative : 5;
+
+  let ratio = negative > 0 ? (positive / negative) ** 3 * 60 : 120;
+  let hue = Math.min(ratio, 120);
+
+  return {
+    weight: 2,
+    color: 'black',
+    fillColor: `hsl(${hue}, 75%, 50%)`,
+    fillOpacity: 0.7
+  };
+}
+
+// Per municipality interactivity
+function onEachMunicipality(feature, layer) {
+  const name = feature.properties.nimi;   // municipality name
+  const code = feature.properties.kunta;  // municipality code
+
+  // Tooltip on hover
+  layer.bindTooltip(name);
+
+  // Popup on click with migration data
+  layer.on("click", async () => {
+    // If not cached, fetch
+    if (!migrationCache[code]) {
+      migrationCache[code] = await getMigrationData(code);
+      // Update style once we have real data
+      layer.setStyle(styleByMigration(feature));
+    }
+
+    const migration = migrationCache[code];
+
+    const content = `
+      <b>${name}</b><br>
+      Positive migration: ${migration.positive}<br>
+      Negative migration: ${migration.negative}
+    `;
+    layer.bindPopup(content).openPopup();
+  });
+}
+
+// Fetch GeoJSON municipalities and build map
+fetch("https://geo.stat.fi/geoserver/wfs?service=WFS&version=2.0.0&request=GetFeature&typeName=tilastointialueet:kunta4500k&outputFormat=json&srsName=EPSG:4326")
+  .then(res => res.json())
+  .then(geoData => {
+    const geojson = L.geoJSON(geoData, {
+      style: styleByMigration,
+      onEachFeature: onEachMunicipality
+    }).addTo(map);
+
+    // Fit bounds
+    map.fitBounds(geojson.getBounds());
+  });
+
